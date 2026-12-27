@@ -89,11 +89,11 @@ The model id is only `ANTHROPIC_MODEL` from `.env.local`. Nothing in the repo ha
 | `name` | `NVIDIA H100`, `NVIDIA A100` |
 | `available` | 1 and 2 |
 | `pricePerHour` | 5 and 3 |
-| `version` | 1 and 1 |
+| `version` | Starts at 1, then advances on each write or reset |
 
 `version` is an explicit integer. `_creationTime` is not a version. Creation time does not change when a row is patched, so it cannot detect a reprice.
 
-Every write path bumps `version` by 1: guarded reserve, unguarded reserve, external reprice, external reserve. A patch that forgot the bump would let a stale writer commit.
+Every write path, including a demo reset, advances the affected rows’ versions. A patch that forgot the bump would let a stale writer commit.
 
 `events`:
 
@@ -144,7 +144,7 @@ Stale payload, exact fields:
 
 `externalReserve({ sku })` decrements stock, bumps `version`, logs `EXTERNAL`. The UI does not call it. It exists so a "someone else bought it" path is the same kind of version bump as a reprice.
 
-`resetDemo` deletes every inventory row and every event, then inserts the seed above. Delete uses the current one-argument `ctx.db.delete(id)`. The two-argument form in the older docs is the previous Convex API.
+`resetDemo` deletes every inventory row and every event, then inserts the seed with versions greater than the previous rows. Delete uses the current one-argument `ctx.db.delete(id)`. The two-argument form in the older docs is the previous Convex API.
 
 `logEvent` is the side channel for rows that must survive a thrown mutation. The MCP server and the agent call it. The race test does not.
 
@@ -160,7 +160,7 @@ The UI columns filter on `mode`, so they show the agent row and ignore the mutat
 
 `mcp/server.mjs`. Stdio. Stdout is the protocol. The server does not `console.log`.
 
-`FRESHGUARD` is read once at process start. `"on"` registers the guarded tool. Anything else, including unset, registers the unguarded tool. The schema itself is what stops the model from omitting the version: when the flag is on, `expectedVersion` is a required argument; when it is off, the argument does not exist. One long-lived process cannot flip modes. `/run-both` spawns two processes.
+`FRESHGUARD` is read once at process start. The default and `"on"` register the guarded tool. `"off"` registers the unguarded tool. Invalid values exit at startup. The schema itself is what stops the model from omitting the version: when the flag is on, `expectedVersion` is a required argument; when it is off, the argument does not exist. One long-lived process cannot flip modes. `/run-both` spawns two processes.
 
 Tools, exactly two:
 
@@ -218,9 +218,9 @@ That stop is deliberate. The unguarded success payload includes `pricePerHour: 1
 
 `/run-both` runs both modes on one `runId`. After each agent's first `read_inventory` tool returns, `runAgent` awaits `afterFirstRead` before the tool result is given back to the model.
 
-The HTTP handler counts those arrivals. The second arrival resolves the shared promise. It does not reprice yet. Both agents then log a `THINKING` event and wait 3 seconds before the tool result is given back to the model. That pause is the window for the manual Reprice button. After the pause, if H100 is still the seed ($5, version 1), the server calls `externalReprice({ sku: "H100", pricePerHour: 10 })`. If the operator already moved that row, the scripted reprice is skipped so the click is not followed by a second version bump.
+The HTTP handler counts those arrivals. The second arrival resolves the shared promise. It does not reprice yet. Both agents then log a `THINKING` event and wait 3 seconds before the tool result is given back to the model. That pause is the window for the manual Reprice button. After the pause, the scripted reprice checks the H100 version returned by the reset in the same mutation that changes the price. If the operator already edited the row, the scripted reprice leaves it alone.
 
-The text they receive is the snapshot captured before the pause, still H100 at $5 version 1. They must not be handed a fresh read here. A fresh read would show $10, the interesting write would never be attempted, and both columns would buy the A100. The same 3 second pause runs after every successful `read_inventory`, including the guarded re-read, on both modes. A failed read does not pause.
+The text they receive is the snapshot captured before the pause, with H100 at $5 and its original version. They must not be handed a fresh read here. A fresh read would show $10, the interesting write would never be attempted, and both columns would buy the A100. The same 3 second pause runs after every successful `read_inventory`, including the guarded re-read, on both modes. A failed read does not pause.
 
 The increment of the arrival counter happens before any await, so the two calls cannot both observe a count of 1. If either agent never reads, the other fails after 90 seconds instead of hanging the HTTP request.
 
@@ -288,13 +288,13 @@ Expected outcome: 1 commit, 19 `STALE_DEPENDENCY`, stock decreased by one, never
 
 `npm run test:race`. No model. Requires `dev:convex`.
 
-Phase 1: `resetDemo`, then 20 parallel `reserveGuarded` on A100 at `expectedVersion` 1.
+Phase 1: `resetDemo`, then 20 parallel `reserveGuarded` on A100 using the A100 version returned by the reset.
 
-Measured result: 1 success, 19 stale, `other: 0`, A100 `{ available: 1, version: 2 }`, `negative: false`. Sample error payload matched the schema above.
+Measured result: 1 success, 19 stale, `other: 0`, A100 at 1 unit with its version advanced by one, `negative: false`. Sample error payload matched the schema above.
 
 Phase 2: an MCP client, 10 runs per mode. Each run resets, reads, reprices H100 to $10 between the read and the write, then applies a fixed policy with at most 3 attempts: choose the in-stock GPU with the highest `pricePerHour` that is still `<= 6`, using the versions from the snapshot it is currently holding. On `STALE_DEPENDENCY` it re-reads and plans again. Over budget means the commit-time price is greater than 6.
 
-Measured result: guarded `overBudget` 0/10, every outcome A100 at $3. Unguarded `overBudget` 10/10, every outcome H100 at $10. One sample trace per mode is printed. In the unguarded trace the H100 version becomes 3, not 2: reprice is 1 → 2, and the reserve is 2 → 3.
+Measured result: guarded `overBudget` 0/10, every outcome A100 at $3. Unguarded `overBudget` 10/10, every outcome H100 at $10. One sample trace per mode is printed. The unguarded H100 version advances once for the reprice and once for the reserve.
 
 `--phase1` stops after the first gate. The npm script does not pass that flag.
 
@@ -302,9 +302,9 @@ Measured result: guarded `overBudget` 0/10, every outcome A100 at $3. Unguarded 
 
 Against the Vite app, with Convex running:
 
-- Reset restores H100 at 1 unit, $5, v1 and A100 at 2 units, $3, v1, and clears the trace.
-- Reprice moves only the H100 to $10, v2. The A100 stays v1.
-- The 20-way stampede is not a page control. Phase 1 of `npm run test:race` reports 1 commit, 19 stale, and A100 at 1 unit, v2.
+- Reset restores H100 at 1 unit and $5 and A100 at 2 units and $3. It advances their versions and clears the trace.
+- Reprice moves only the H100 to $10 and advances its version.
+- The 20-way stampede is not a page control. Phase 1 of `npm run test:race` reports 1 commit, 19 stale, and A100 at 1 unit with its version advanced by one.
 - Run both from the page reaches the agent, CORS accepts it, and a missing key is shown in the page. Inventory is not reset in that failure.
 
 Not verified: five live `/run-both` calls with a model. There is no API key in the environment or in nearby env files. Until `ANTHROPIC_API_KEY` and `ANTHROPIC_MODEL` are set and `dev:agent` is restarted, the phase 3 gate has not passed. If those runs flake, tighten `agent/systemPrompt.ts` and the tool descriptions first.

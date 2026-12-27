@@ -1,73 +1,70 @@
 # FreshGuard
 
-Stripe idempotency keys stopped duplicate charges; FreshGuard stops stale ones.
+FreshGuard is a local MCP demo that rejects an agent’s reservation when the inventory it relied on has changed. [Watch the demo](https://youtu.be/2hIxNXGYd9s).
 
-Demo video: https://youtu.be/2hIxNXGYd9s
+An agent reads an H100 offer at $5/hr. During its decision, the seller raises it to $10/hr. The agent has a $6/hr budget.
 
-An agent reads the world, thinks, then writes. The write sends back the `version` it saw. If that row changed, the write is rejected with `STALE_DEPENDENCY` and the agent re-reads instead of retrying.
+| Reservation path | Result |
+| --- | --- |
+| Unguarded | The H100 reservation commits at $10/hr. |
+| Guarded | The stale request is rejected. A fresh read lets the agent choose the A100 at $3/hr. |
 
-## How to run
+The GPU inventory is simulated. The MCP calls and database transaction are real. Each read returns a row version. Convex checks the version and updates stock in the same transaction. A mismatch returns `STALE_DEPENDENCY` with `READ_AND_REPLAN`. The caller can read again and make a new decision. The check covers the selected row.
 
-Requires Node 22.18+. Copy `.env.local.example` to `.env.local`, then `npm install`.
+## Try it locally
 
-The first `npm run dev:convex` may ask you to pick a project. Choose local (no account). `ANTHROPIC_API_KEY` is only needed for `dev:agent` and `test:live`. The MCP server and `npm test` run without it.
-
-Start each in its own terminal:
+Requires Node.js 22.18 or later. From a fresh checkout:
 
 ```bash
-npm run dev:convex   # local Convex backend, port 3210
-npm run dev:agent    # agent HTTP server, port 8787
-npm run dev:ui       # Vite UI, port 5173
+npm ci
+cp .env.local.example .env.local
+npm run dev:convex
 ```
 
-Open http://127.0.0.1:5173 and press **Run both**. After each read the trace shows **Thinking…** for about 3 seconds. **Reprice H100 → $10** is clickable during that pause.
+Choose a local Convex deployment and wait for **Convex functions ready**. The examples use port 3210. If Convex reports another port, use that URL in `.env.local` and your MCP client.
 
-## Use it with your agent
+In another terminal, run `npm run test:race`. The scripted comparison needs no model API key. It reports **0/10 over-budget reservations with the guard and 10/10 without it**. It also sends 20 simultaneous reservations using one version. One commits and 19 are rejected.
 
-FreshGuard is a stdio MCP server. Cursor picks up `.cursor/mcp.json` when you open this repo. For Claude Desktop, add the same entry to `~/Library/Application Support/Claude/claude_desktop_config.json` with an absolute path:
+### Run the web demo
+
+For the live model comparison, set `ANTHROPIC_API_KEY` and an available `ANTHROPIC_MODEL` in `.env.local`. Keep Convex running and start `npm run dev:agent` and `npm run dev:ui` in separate terminals. Open [the demo](http://127.0.0.1:5173) and select **Run both**. You can change the H100 price during the **Thinking…** pause. The demo applies the price change automatically if you leave it alone.
+
+### Connect an MCP client
+
+Keep Convex running. Run `npx convex run inventory:resetDemo` against the local deployment to seed the demo. This restores inventory and clears the demo log.
+
+Cursor can use [the checked-in configuration](.cursor/mcp.json). Other clients that accept a local stdio configuration can use the entry below with an absolute path to the checkout. See [Claude Code](https://code.claude.com/docs/en/mcp), [Gemini CLI](https://geminicli.com/docs/tools/mcp-server/), [Grok Build](https://docs.grok.com/build/agents-window/mcp), or [Codex](https://learn.chatgpt.com/docs/extend/mcp?surface=cli).
 
 ```json
 {
   "mcpServers": {
-    "freshguard-on": {
+    "freshguard": {
       "command": "node",
       "args": ["/absolute/path/to/FreshGuard/mcp/server.mjs"],
-      "env": { "FRESHGUARD": "on", "CONVEX_URL": "http://127.0.0.1:3210" }
+      "env": { "CONVEX_URL": "http://127.0.0.1:3210" }
     }
   }
 }
 ```
 
-`npm run dev:convex` must be running. `FRESHGUARD=off` is the unguarded comparison. Unset is the same as `off`.
+The client starts the Node process and supplies the model. Use `read_inventory` to get a snapshot and `reserve_inventory` with its `sku` and `expectedVersion` to try a reservation. The guard is on by default. Set `FRESHGUARD=off` explicitly for the unguarded comparison.
 
-| Tool | Input | Returns |
-|---|---|---|
-| `read_inventory` | none | `{ items: [{ sku, name, available, pricePerHour, version }] }` |
-| `reserve_inventory` | `sku`, and `expectedVersion` when `FRESHGUARD=on` (the row's `version` from the read you decided on) | `{ success: true, ... }` or an error |
+## What runs where
 
-If the row changed since that read, the write is rejected:
+| Files | Role |
+| --- | --- |
+| [`mcp/`](mcp/) | Exposes the inventory tools over local stdio. |
+| [`convex/`](convex/) | Stores inventory and enforces the reservation check. |
+| [`agent/`](agent/) and [`src/`](src/) | Run and display the optional live comparison. |
+| [`scripts/`](scripts/) | Exercise repeatable write, MCP, and concurrency checks. |
 
-```json
-{ "code": "STALE_DEPENDENCY", "sku": "A100", "observedVersion": 1, "currentVersion": 2, "requiredAction": "READ_AND_REPLAN" }
-```
-
-The agent should call `read_inventory` again and make a new plan. Retrying the same call fails the same way.
-
-### Try it in Cursor
-
-1. Enable `freshguard-on` in Cursor's MCP settings, then ask the agent: "Using freshguard-on, plan to reserve the cheapest GPU. Don't reserve yet."
-2. In a terminal: `npm run reprice -- A100 9`
-3. Tell the agent: "Go ahead and reserve it."
-4. It should get `STALE_DEPENDENCY`, call `read_inventory` again, and switch to the H100, now cheaper at $5.
-
-Built step by step at Founders Inc. NightHack.
-
-## Docs
-
-- [PROJECT_BRIEF.md](PROJECT_BRIEF.md) — short overview of the product.
-- [docs/reference/DECISIONS.md](docs/reference/DECISIONS.md) — schema, error contract, and what shipped.
+This checkout is the current distribution. A hosted connector would need a network-accessible MCP endpoint and isolated demo state. [MCP Registry](https://modelcontextprotocol.io/registry/about)
 
 ## References
 
-- [When Agent Context Goes Stale…](https://arxiv.org/abs/2610.05281)
-- [Real Faults in Model Context Protocol (MCP) Software…](https://arxiv.org/abs/2603.05637) (also published in ACM TOSEM)
+- [Vast.ai instance creation](https://docs.vast.ai/api-reference/creating-instances-with-api) documents GPU offers becoming unavailable between search and booking.
+- [Shopify inventory updates](https://shopify.dev/docs/api/admin-graphql/latest/mutations/inventorySetQuantities) show a production API enforcing an expected quantity at write time.
+- [When Agent Context Goes Stale](https://arxiv.org/abs/2610.05281) studies stale observations in agent context using a controlled file-edit benchmark.
+- [Real Faults in Model Context Protocol Software](https://arxiv.org/abs/2603.05637) surveys faults in MCP software.
+
+See the [project brief](PROJECT_BRIEF.md) and [implementation notes](docs/reference/DECISIONS.md). Built at Founders Inc. NightHack. [MIT license](LICENSE).

@@ -102,12 +102,9 @@ export function App() {
     <main className="app">
       <header className="app-header">
         <h1>FreshGuard</h1>
-        <p className="tagline">
-          Stripe idempotency keys stopped duplicate charges; FreshGuard stops
-          stale ones.
-        </p>
+        <p className="tagline">Reject reservations based on outdated inventory.</p>
       </header>
-      <p className="goal-banner">Agent goal: Buy the best GPU under $6/hr.</p>
+      <p className="goal-banner">Reserve the highest-priced available GPU within $6/hr.</p>
       <div className="actions">
         <button className="primary" onClick={runBoth} disabled={running}>
           {running ? "Running…" : "Run both"}
