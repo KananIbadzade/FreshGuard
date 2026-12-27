@@ -46,11 +46,13 @@ export async function attempt(promise) {
 }
 
 export async function withMcp(mode, fn) {
+  const env = { ...process.env, FRESHGUARD: mode };
+  if (mode === undefined) delete env.FRESHGUARD;
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: ["mcp/server.mjs"],
     cwd: process.cwd(),
-    env: { ...process.env, FRESHGUARD: mode },
+    env,
     stderr: "inherit",
   });
   const client = new Client({ name: "freshguard-test", version: "0.1.0" });

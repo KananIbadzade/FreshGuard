@@ -12,7 +12,7 @@ FreshGuard is an MCP safety layer on a Convex inventory. An agent reads a row, t
 - `src/` — Vite demo UI (Run both, reprice, reset)
 - [docs/reference/DECISIONS.md](docs/reference/DECISIONS.md) — schema, error payload, and what shipped
 
-`FRESHGUARD=on` requires `expectedVersion` on the reserve. `FRESHGUARD=off` is the same tools without the check, so a stale write can still commit. Unset is the same as `off`.
+`FRESHGUARD=on` requires `expectedVersion` on the reserve. `FRESHGUARD=off` is the same tools without the check, so a stale write can still commit. The guard is on by default.
 
 The demo seed is an H100 at $5/hr and an A100 at $3/hr. **Run both** starts a guarded agent and an unguarded one. During the pause after the first read, **Reprice H100 → $10** bumps that row's version. The unguarded reserve commits at $10. The guarded reserve is rejected; the agent reads again and takes the A100.
 

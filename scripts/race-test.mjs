@@ -3,13 +3,13 @@ import { api, attempt, callTool, check, convex, done, withMcp } from "./lib.mjs"
 const phaseOnly = process.argv.includes("--phase1");
 
 async function phase1() {
-  await convex.mutation(api.inventory.resetDemo, {});
+  const { a100Version } = await convex.mutation(api.inventory.resetDemo, {});
   // skipQueue: the shared ConvexHttpClient otherwise runs mutations one at a time,
   // so this would not actually overlap.
   const attempts = await Promise.all(
     Array.from({ length: 20 }, () =>
       attempt(
-        convex.mutation(api.inventory.reserveGuarded, { sku: "A100", expectedVersion: 1 }, {
+        convex.mutation(api.inventory.reserveGuarded, { sku: "A100", expectedVersion: a100Version }, {
           skipQueue: true,
         }),
       ),
@@ -44,8 +44,8 @@ async function phase1() {
   check("no other errors", other.length === 0, other);
   check("inventory never negative", !negative, items);
   check(
-    "A100 ends at 1 unit, v2",
-    a100?.available === 1 && a100?.version === 2,
+    "A100 ends at one unit and advances one version",
+    a100?.available === 1 && a100?.version === a100Version + 1,
     a100 && { available: a100.available, version: a100.version },
   );
 }
