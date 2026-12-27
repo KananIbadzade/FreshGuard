@@ -286,7 +286,7 @@ Expected outcome: 1 commit, 19 `STALE_DEPENDENCY`, stock decreased by one, never
 
 ## Race test
 
-`npm run test:race`. No model. Requires `dev:convex`.
+`npm run demo` runs this comparison with a disposable local backend and a short summary. For the detailed trace, run `npm run test:race` with `dev:convex` running locally. Both paths run without a model API key.
 
 Phase 1: `resetDemo`, then 20 parallel `reserveGuarded` on A100 using the A100 version returned by the reset.
 
