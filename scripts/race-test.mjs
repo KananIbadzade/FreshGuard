@@ -1,6 +1,7 @@
 import { api, attempt, callTool, check, convex, done, withMcp } from "./lib.mjs";
 
 const phaseOnly = process.argv.includes("--phase1");
+const summaryOnly = process.argv.includes("--summary");
 
 async function phase1() {
   const { a100Version } = await convex.mutation(api.inventory.resetDemo, {});
@@ -23,21 +24,25 @@ async function phase1() {
   const negative = items.some((item) => item.available < 0);
   const a100 = items.find((item) => item.sku === "A100");
 
-  console.log("PHASE 1");
-  console.log(
-    JSON.stringify(
-      {
-        successes: successes.length,
-        stale: stales.length,
-        other: other.length,
-        negative,
-        a100: a100 ? { available: a100.available, version: a100.version } : null,
-        sampleStale: stales[0]?.data ?? null,
-      },
-      null,
-      2,
-    ),
-  );
+  if (summaryOnly) {
+    console.log(`Concurrent reservations: ${successes.length} committed, ${stales.length} rejected as stale.`);
+  } else {
+    console.log("PHASE 1");
+    console.log(
+      JSON.stringify(
+        {
+          successes: successes.length,
+          stale: stales.length,
+          other: other.length,
+          negative,
+          a100: a100 ? { available: a100.available, version: a100.version } : null,
+          sampleStale: stales[0]?.data ?? null,
+        },
+        null,
+        2,
+      ),
+    );
+  }
 
   check("exactly 1 of 20 parallel guarded reserves commits", successes.length === 1, successes.length);
   check("exactly 19 get STALE_DEPENDENCY", stales.length === 19, stales.length);
@@ -110,12 +115,27 @@ async function phase2() {
       overBudget: runs.filter((run) => run.outcome?.overBudget).length,
       outcomes: runs.map((run) => run.outcome),
     };
-    console.log(`PHASE 2 sample trace FRESHGUARD=${mode}`);
-    console.log(JSON.stringify(runs[0].trace));
+    if (!summaryOnly) {
+      console.log(`PHASE 2 sample trace FRESHGUARD=${mode}`);
+      console.log(JSON.stringify(runs[0].trace));
+    }
   }
 
-  console.log("PHASE 2");
-  console.log(JSON.stringify(summary, null, 2));
+  if (summaryOnly) {
+    console.log("The H100 rose from $5/hr to $10/hr before reservation. Budget: $6/hr.");
+    console.table(["off", "on"].map((mode) => {
+      const { runs, overBudget, outcomes } = summary[mode];
+      const reservation = outcomes[0];
+      return {
+        "Guard": mode,
+        "Reservation": reservation ? `${reservation.sku} at $${reservation.pricePerHour}/hr` : "None",
+        "Over budget": `${overBudget}/${runs}`,
+      };
+    }));
+  } else {
+    console.log("PHASE 2");
+    console.log(JSON.stringify(summary, null, 2));
+  }
 
   const all = (mode, sku, price) =>
     summary[mode].outcomes.every((o) => o?.sku === sku && o?.pricePerHour === price);

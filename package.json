@@ -26,6 +26,10 @@
     "node": ">=22.18"
   },
   "scripts": {
+    "demo": "node scripts/local-demo.mjs",
+    "build": "vite build",
+    "typecheck": "tsc --noEmit",
+    "test:local": "node scripts/local-demo.mjs --test",
     "dev:convex": "convex dev",
     "dev:agent": "node --env-file=.env.local agent/http.ts",
     "dev:ui": "vite",

@@ -11,13 +11,21 @@ if (!convexUrl) {
   process.exit(1);
 }
 
+const url = URL.parse(convexUrl);
+if (!url || !["http:", "https:"].includes(url.protocol) ||
+    !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) {
+  console.error("Refusing to run demo writes against a non-local Convex URL.");
+  process.exit(1);
+}
+
 export const convex = new ConvexHttpClient(convexUrl);
 
+const summaryOnly = process.argv.includes("--summary");
 let failures = 0;
 
 export function check(name, ok, actual) {
   const suffix = !ok && actual !== undefined ? ` (got ${JSON.stringify(actual)})` : "";
-  console.log(`${ok ? "PASS" : "FAIL"} ${name}${suffix}`);
+  if (!ok || !summaryOnly) console.log(`${ok ? "PASS" : "FAIL"} ${name}${suffix}`);
   if (!ok) failures += 1;
 }
 
