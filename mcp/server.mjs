@@ -20,7 +20,11 @@ const stderrLogger = {
   logVerbose: () => {},
 };
 const convex = new ConvexHttpClient(convexUrl, { logger: stderrLogger });
-const guarded = process.env.FRESHGUARD === "on";
+const mode = process.env.FRESHGUARD ?? "on";
+if (mode !== "on" && mode !== "off") {
+  console.error("FRESHGUARD must be on or off");
+  process.exit(1);
+}
 
 function errorPayload(err) {
   if (err instanceof ConvexError) return err.data;
@@ -69,7 +73,7 @@ server.registerTool(
   },
 );
 
-if (guarded) {
+if (mode === "on") {
   server.registerTool(
     "reserve_inventory",
     {

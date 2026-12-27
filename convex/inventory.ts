@@ -1,4 +1,5 @@
 import { ConvexError, v } from "convex/values";
+import type { Doc } from "./_generated/dataModel";
 import { mutation, query, type MutationCtx } from "./_generated/server";
 
 async function bySku(ctx: MutationCtx, sku: string) {
@@ -48,6 +49,8 @@ export const resetDemo = mutation({
   args: {},
   handler: async (ctx) => {
     const items = await ctx.db.query("inventory").collect();
+    const h100Version = (items.find((item) => item.sku === "H100")?.version ?? 0) + 1;
+    const a100Version = (items.find((item) => item.sku === "A100")?.version ?? 0) + 1;
     for (const item of items) {
       await ctx.db.delete(item._id);
     }
@@ -61,17 +64,47 @@ export const resetDemo = mutation({
       name: "NVIDIA H100",
       available: 1,
       pricePerHour: 5,
-      version: 1,
+      version: h100Version,
     });
     await ctx.db.insert("inventory", {
       sku: "A100",
       name: "NVIDIA A100",
       available: 2,
       pricePerHour: 3,
-      version: 1,
+      version: a100Version,
     });
+    return { h100Version, a100Version };
   },
 });
+
+async function commitReservation(ctx: MutationCtx, item: Doc<"inventory">) {
+  if (item.available < 1) {
+    throw new ConvexError({
+      code: "INSUFFICIENT_INVENTORY",
+      sku: item.sku,
+      available: item.available,
+    });
+  }
+  const version = item.version + 1;
+  const available = item.available - 1;
+  await ctx.db.patch(item._id, { available, version });
+  await ctx.db.insert("events", {
+    kind: "COMMIT",
+    sku: item.sku,
+    detail: JSON.stringify({
+      pricePerHour: item.pricePerHour,
+      available,
+      version,
+    }),
+  });
+  return {
+    success: true as const,
+    sku: item.sku,
+    pricePerHour: item.pricePerHour,
+    available,
+    version,
+  };
+}
 
 export const reserveGuarded = mutation({
   args: {
@@ -89,32 +122,7 @@ export const reserveGuarded = mutation({
         requiredAction: "READ_AND_REPLAN",
       });
     }
-    if (item.available < 1) {
-      throw new ConvexError({
-        code: "INSUFFICIENT_INVENTORY",
-        sku: item.sku,
-        available: item.available,
-      });
-    }
-    const version = item.version + 1;
-    const available = item.available - 1;
-    await ctx.db.patch(item._id, { available, version });
-    await ctx.db.insert("events", {
-      kind: "COMMIT",
-      sku: item.sku,
-      detail: JSON.stringify({
-        pricePerHour: item.pricePerHour,
-        available,
-        version,
-      }),
-    });
-    return {
-      success: true as const,
-      sku: item.sku,
-      pricePerHour: item.pricePerHour,
-      available,
-      version,
-    };
+    return commitReservation(ctx, item);
   },
 });
 
@@ -122,32 +130,7 @@ export const reserveUnguarded = mutation({
   args: { sku: v.string() },
   handler: async (ctx, args) => {
     const item = await bySku(ctx, args.sku);
-    if (item.available < 1) {
-      throw new ConvexError({
-        code: "INSUFFICIENT_INVENTORY",
-        sku: item.sku,
-        available: item.available,
-      });
-    }
-    const version = item.version + 1;
-    const available = item.available - 1;
-    await ctx.db.patch(item._id, { available, version });
-    await ctx.db.insert("events", {
-      kind: "COMMIT",
-      sku: item.sku,
-      detail: JSON.stringify({
-        pricePerHour: item.pricePerHour,
-        available,
-        version,
-      }),
-    });
-    return {
-      success: true as const,
-      sku: item.sku,
-      pricePerHour: item.pricePerHour,
-      available,
-      version,
-    };
+    return commitReservation(ctx, item);
   },
 });
 
@@ -155,9 +138,13 @@ export const externalReprice = mutation({
   args: {
     sku: v.string(),
     pricePerHour: v.number(),
+    expectedVersion: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
     const item = await bySku(ctx, args.sku);
+    if (args.expectedVersion !== undefined && item.version !== args.expectedVersion) {
+      return null;
+    }
     const version = item.version + 1;
     await ctx.db.patch(item._id, {
       pricePerHour: args.pricePerHour,

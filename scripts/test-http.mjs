@@ -53,8 +53,8 @@ const seed = async () =>
   }));
 
 const SEED = [
-  { sku: "H100", available: 1, pricePerHour: 5, version: 1 },
-  { sku: "A100", available: 2, pricePerHour: 3, version: 1 },
+  { sku: "H100", available: 1, pricePerHour: 5 },
+  { sku: "A100", available: 2, pricePerHour: 3 },
 ];
 
 const noKey = await startServer({ ANTHROPIC_API_KEY: "" });
@@ -72,6 +72,7 @@ try {
 
   await convex.mutation(api.inventory.resetDemo, {});
   await convex.mutation(api.inventory.externalReprice, { sku: "H100", pricePerHour: 10 });
+  const beforeForeign = (await seed())[0];
   for (const path of ["/reset", "/run-both"]) {
     const res = await post(path, undefined, "http://evil.example");
     check(`POST ${path} from another origin returns 403`, res.status === 403, res.status);
@@ -79,7 +80,7 @@ try {
   const untouched = (await seed())[0];
   check(
     "cross-site POSTs do not touch the demo",
-    untouched.pricePerHour === 10 && untouched.version === 2,
+    isDeepStrictEqual(untouched, beforeForeign),
     untouched,
   );
   const noOrigin = await fetch(`${base}/reset`, { method: "POST" });
@@ -87,6 +88,7 @@ try {
 
   await convex.mutation(api.inventory.externalReprice, { sku: "H100", pricePerHour: 10 });
   await convex.mutation(api.inventory.logEvent, { kind: "READ", detail: "{}", mode: "on" });
+  const beforeReset = await seed();
   const reset = await post("/reset");
   check(
     "POST /reset returns 200 with the CORS header",
@@ -94,7 +96,10 @@ try {
     reset.status,
   );
   const afterReset = await seed();
-  check("POST /reset restores the seed", isDeepStrictEqual(afterReset, SEED), afterReset);
+  check("POST /reset restores stock and price and advances versions", isDeepStrictEqual(
+    afterReset,
+    SEED.map((item, index) => ({ ...item, version: beforeReset[index].version + 1 })),
+  ), afterReset);
   const eventsAfterReset = await convex.query(api.inventory.events, {});
   check("POST /reset clears events", eventsAfterReset.length === 0, eventsAfterReset.length);
 
@@ -106,6 +111,7 @@ try {
   check("GET returns 404", get.status === 404, get.status);
 
   await convex.mutation(api.inventory.externalReprice, { sku: "H100", pricePerHour: 10 });
+  const beforeMissing = (await seed())[0];
   const missing = await post("/run-both");
   const body = await missing.json();
   check(
@@ -114,7 +120,7 @@ try {
     { status: missing.status, body },
   );
   const h100 = (await seed())[0];
-  check("missing key does not reset the demo", h100.pricePerHour === 10 && h100.version === 2, h100);
+  check("missing key does not reset the demo", isDeepStrictEqual(h100, beforeMissing), h100);
   const resetAfterFail = await post("/reset");
   check("a failed start does not leave the server locked", resetAfterFail.status === 200, resetAfterFail.status);
 } finally {

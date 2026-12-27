@@ -9,16 +9,16 @@ async function h100() {
   return pick(items.find((item) => item.sku === "H100"));
 }
 
-await convex.mutation(api.inventory.resetDemo, {});
+const { h100Version, a100Version } = await convex.mutation(api.inventory.resetDemo, {});
 const seed = (await convex.query(api.inventory.list, {})).map((item) => ({
   sku: item.sku,
   ...pick(item),
 }));
 check(
-  "reset seeds H100 1/$5/v1 then A100 2/$3/v1",
+  "reset seeds H100 at $5 and A100 at $3",
   isDeepStrictEqual(seed, [
-    { sku: "H100", available: 1, pricePerHour: 5, version: 1 },
-    { sku: "A100", available: 2, pricePerHour: 3, version: 1 },
+    { sku: "H100", available: 1, pricePerHour: 5, version: h100Version },
+    { sku: "A100", available: 2, pricePerHour: 3, version: a100Version },
   ]),
   seed,
 );
@@ -28,22 +28,22 @@ const repriced = await convex.mutation(api.inventory.externalReprice, {
   pricePerHour: 10,
 });
 check(
-  "reprice H100 -> $10 bumps version to 2",
-  isDeepStrictEqual(repriced, { sku: "H100", pricePerHour: 10, version: 2 }),
+  "reprice H100 -> $10 advances the version",
+  isDeepStrictEqual(repriced, { sku: "H100", pricePerHour: 10, version: h100Version + 1 }),
   repriced,
 );
 
 const guarded = await attempt(
-  convex.mutation(api.inventory.reserveGuarded, { sku: "H100", expectedVersion: 1 }),
+  convex.mutation(api.inventory.reserveGuarded, { sku: "H100", expectedVersion: h100Version }),
 );
-check("guarded reserve at stale v1 is rejected", !guarded.ok, guarded);
+check("guarded reserve with the old version is rejected", !guarded.ok, guarded);
 check(
   "rejection payload is exact STALE_DEPENDENCY",
   isDeepStrictEqual(guarded.data, {
     code: "STALE_DEPENDENCY",
     sku: "H100",
-    observedVersion: 1,
-    currentVersion: 2,
+    observedVersion: h100Version,
+    currentVersion: h100Version + 1,
     requiredAction: "READ_AND_REPLAN",
   }),
   guarded.data,
@@ -51,8 +51,8 @@ check(
 
 const afterReject = await h100();
 check(
-  "rejected write leaves H100 at 1/$10/v2",
-  isDeepStrictEqual(afterReject, { available: 1, pricePerHour: 10, version: 2 }),
+  "rejected write leaves H100 at one unit and $10",
+  isDeepStrictEqual(afterReject, { available: 1, pricePerHour: 10, version: h100Version + 1 }),
   afterReject,
 );
 const commitsAfterReject = (await convex.query(api.inventory.events, {})).filter(
@@ -62,14 +62,14 @@ check("rejected write logs no COMMIT", commitsAfterReject.length === 0, commitsA
 
 const unguarded = await attempt(convex.mutation(api.inventory.reserveUnguarded, { sku: "H100" }));
 check(
-  "unguarded reserve commits H100 at $10, v3",
+  "unguarded reserve commits H100 at $10 and advances the version",
   unguarded.ok &&
     isDeepStrictEqual(unguarded.value, {
       success: true,
       sku: "H100",
       pricePerHour: 10,
       available: 0,
-      version: 3,
+      version: h100Version + 2,
     }),
   unguarded,
 );
@@ -83,7 +83,7 @@ check(
 const afterSoldOut = await h100();
 check(
   "stock never goes negative",
-  isDeepStrictEqual(afterSoldOut, { available: 0, pricePerHour: 10, version: 3 }),
+  isDeepStrictEqual(afterSoldOut, { available: 0, pricePerHour: 10, version: h100Version + 2 }),
   afterSoldOut,
 );
 
@@ -102,6 +102,29 @@ check(
   logged?.kind === "STALE" && logged?.mode === "on",
   logged,
 );
+
+const beforeReset = await h100();
+await convex.mutation(api.inventory.resetDemo, {});
+const afterReset = await h100();
+check("reset advances the version and restores stock and price", isDeepStrictEqual(
+  afterReset,
+  { available: 1, pricePerHour: 5, version: beforeReset.version + 1 },
+), afterReset);
+
+await convex.mutation(api.inventory.resetDemo, {});
+const staleAcrossReset = await attempt(convex.mutation(api.inventory.reserveGuarded, {
+  sku: "H100",
+  expectedVersion: afterReset.version,
+}));
+check("an observation from before reset stays stale", staleAcrossReset.data?.code === "STALE_DEPENDENCY", staleAcrossReset);
+
+await convex.mutation(api.inventory.externalReprice, { sku: "H100", pricePerHour: 12 });
+const skippedReprice = await convex.mutation(api.inventory.externalReprice, {
+  sku: "H100",
+  pricePerHour: 10,
+  expectedVersion: afterReset.version,
+});
+check("the scripted reprice leaves a newer price alone", skippedReprice === null && (await h100()).pricePerHour === 12);
 
 await convex.mutation(api.inventory.resetDemo, {});
 done("test:writes");
